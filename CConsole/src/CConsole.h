@@ -159,9 +159,15 @@ public:
     void Initialize(
         const char* title,
         bool createLogFile,
-        const std::string& sFilenameAux = "");     /**< This creates actually the console window. */
-    void Deinitialize();          /**< This deletes the console window. */
-    bool isInitialized() const;   /**< Tells if console window is already initialized. */
+        const std::string& sFilenameAux = "");
+    void Initialize(
+        const char* title,
+        bool createLogFile,
+        const std::string& sFilenameAux,
+        bool createConsoleWindow);   /**< Pass false to skip console allocation. */
+    void SetLogToStdStreams(bool state);  /**< Process-wide. Mirror errors to stderr and other logs to stdout. */
+    void Deinitialize();          /**< Release the log file and any console created by this library. */
+    bool isInitialized() const;   /**< Tells if logging is initialized, with or without a window. */
 
     int  getIndent() const;       /**< Gets the current indentation. */
     void SetIndent(int value);    /**< Sets the current indentation. */

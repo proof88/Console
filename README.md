@@ -10,8 +10,26 @@ Today I would rather just use a nice open-source product maintained by someone e
  - per-module log filtering: you can decide what a module is (e.g. a class) and add per-module (e.g. per-class) usage of CConsole::SetLoggingState() with your module name string to turn on/off logging;
  - thread-safety.
 
+### Logging without a console window
+
+The original `Initialize(title, createLogFile, filenameAux)` call still requests a console window.
+If Windows cannot allocate one, HTML logging can continue. To skip console allocation explicitly, pass `false` as the fourth argument.
+
+```cpp
+auto& log = CConsole::getConsoleInstance();
+log.Initialize("Example", true, "", false);
+log.OLn("HTML only");
+log.SetLogToStdStreams(true);
+log.OLn("HTML and stdout");
+log.EOLn("HTML and stderr");
+log.Deinitialize();
+```
+
+Initialization reports progress on stdout and failures on stderr. For ordinary log messages,
+`SetLogToStdStreams` is off by default and can be changed before or after initialization.
+It applies to all threads and respects module filters. Pass `false` for `createLogFile` if only stream output is needed.
+
 **Missing Features (with priority):**
- - HIGH: turn on logging ONLY into html file, not to console window (currently logging to html works only when console window is also present): [Link to Issue](https://github.com/proof88/Console/issues/1);
  - MED: if module logging not enabled but the module is logging an error, the module name should be also logged automatically for more clarity;
  - MED: timestamping (optional);
  - MED: add aux string to filename even later after initialization is already done (in such case the file name should be renamed);
@@ -21,8 +39,6 @@ Today I would rather just use a nice open-source product maintained by someone e
  - LOW: no log file rotation implemented;
  - LOW: no log forwarding to external server;
  - LOW: no actions to be executed when a specific log appears.
-
-Currently I'm planning to implement only the HIGH PRIO missing features.
 
 **Known Issues:**
 As described in comment in [CConsole.h](https://github.com/proof88/Console/blob/master/CConsole/src/CConsole.h).

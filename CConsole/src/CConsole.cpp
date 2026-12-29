@@ -233,7 +233,10 @@ private:
     char  oldClrFGhtml[HTML_CLR_S];  /**< Temp, always used for the current printout. */
 
     std::ofstream fLog;
-    bool bAllowLogFile;
+    bool bAllowLogFile{false};
+    bool bOwnsConsole{false};
+    bool bInitializing{false};
+    inline static bool bLogToStdStreams{false};
 
     std::set<std::string> enabledModules;  /**< Contains logger module names for which logging is enabled. */
     bool        bErrorsAlwaysOn;           /**< Should module error logs always appear or not. */
@@ -255,6 +258,7 @@ private:
     void ImmediateWriteUInt(unsigned int n);        /**< Directly writes formatted unsigned integer value to the console. */
     void ImmediateWriteFloat(float f);              /**< Directly writes formatted floating-point value to the console. */
     
+    void WriteOutput(const char* text, size_t length);
     void WriteText(const char* text);             /**< Directly writes unformatted text to the console. */
     void WriteFormattedTextEx(
         const char* fmt, va_list list);           /**< Writes text to the console. */
@@ -604,7 +608,8 @@ void CConsole::CConsoleImpl::SetFGColor(WORD clr, const char* html)
         return;
 
     logState[std::this_thread::get_id()].clrFG = clr;
-    SetConsoleTextAttribute(hConsole, logState[std::this_thread::get_id()].clrFG | logState[std::this_thread::get_id()].clrBG);
+    if (hConsole)
+        SetConsoleTextAttribute(hConsole, logState[std::this_thread::get_id()].clrFG | logState[std::this_thread::get_id()].clrBG);
     if (html)
         strcpy_s(logState[std::this_thread::get_id()].clrFGhtml, CConsoleImpl::HTML_CLR_S, html);
 } // SetFGColor()
@@ -633,7 +638,8 @@ void CConsole::CConsoleImpl::SetBGColor(WORD clr)
         return;
 
     logState[std::this_thread::get_id()].clrBG = clr;
-    SetConsoleTextAttribute(hConsole, logState[std::this_thread::get_id()].clrFG | logState[std::this_thread::get_id()].clrBG);
+    if (hConsole)
+        SetConsoleTextAttribute(hConsole, logState[std::this_thread::get_id()].clrFG | logState[std::this_thread::get_id()].clrBG);
 } // SetBGColor()
 
 
@@ -1688,7 +1694,8 @@ CConsole::CConsoleImpl& CConsole::CConsoleImpl::operator=(const CConsoleImpl&)
 CConsole::CConsoleImpl::~CConsoleImpl()
 {
 #ifdef CCONSOLE_IS_ENABLED
-    FreeConsole();
+    if (bOwnsConsole)
+        FreeConsole();
     if ( bAllowLogFile )
     {
         fLog << "</font>" << endl;
@@ -1730,6 +1737,33 @@ bool CConsole::CConsoleImpl::canWeWriteBasedOnFilterSettings()
 
 
 /**
+    Send the same filtered, formatted bytes to the selected text outputs.
+    HTML formatting stays in the caller.
+*/
+void CConsole::CConsoleImpl::WriteOutput(const char* text, size_t length)
+{
+    if (bInitializing || bLogToStdStreams)
+    {
+        const bool error = logState[std::this_thread::get_id()].nMode == 1;
+        FILE* stream = error ? stderr : stdout;
+        // The console uses LF-CR. The CRT translates a single LF in text mode.
+        const bool newline = length == 2 && text[0] == '\n' && text[1] == '\r';
+        const size_t bytes = newline ? 1 : length;
+        const bool written = fwrite(text, 1, bytes, stream) == bytes;
+        if (newline)
+            fflush(stream);
+
+        // Avoid a second copy when the stream already writes to our console.
+        DWORD mode;
+        if (written && hConsole && GetConsoleMode(GetStdHandle(error ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE), &mode))
+            return;
+    }
+    if (hConsole)
+        WriteConsoleA(hConsole, text, static_cast<DWORD>(length), &wrt, nullptr);
+}
+
+
+/**
     Directly writes formatted string value to the console.
     Used by WriteFormattedTextEx() and operator<<()s.
 */
@@ -1744,14 +1778,14 @@ void CConsole::CConsoleImpl::ImmediateWriteString(const char* text)
     if ( text != NULL )
     {
         SetFGColor(logState[std::this_thread::get_id()].clrStrings);
-        WriteConsoleA(hConsole, text, strlen(text), &wrt, 0);
+        WriteOutput(text, strlen(text));
         if ( bAllowLogFile )
             fLog << "<font color=\"#" << logState[std::this_thread::get_id()].clrStringsHtml << "\">" << text << "</font>";
     }
     else
     {
         SetFGColor(oldClrFG);
-        WriteConsoleA(hConsole, "NULL", 4, &wrt, 0);
+        WriteOutput("NULL", 4);
         if ( bAllowLogFile )
             fLog << "<font color=\"#" << logState[std::this_thread::get_id()].clrStringsHtml << "\">NULL</font>";
     }
@@ -1772,7 +1806,7 @@ void CConsole::CConsoleImpl::ImmediateWriteBool(bool l)
 
     oldClrFG = logState[std::this_thread::get_id()].clrFG;
     SetFGColor(logState[std::this_thread::get_id()].clrBools);
-    WriteConsoleA(hConsole, l ? "true" : "false", l ? 4 : 5, &wrt, 0);
+    WriteOutput(l ? "true" : "false", l ? 4 : 5);
     if ( bAllowLogFile )
         fLog << "<font color=\"#" << logState[std::this_thread::get_id()].clrBoolsHtml << "\">" << (l ? "true" : "false") << "</font>";
     SetFGColor(oldClrFG);
@@ -1793,7 +1827,7 @@ void CConsole::CConsoleImpl::ImmediateWriteInt(int n)
     oldClrFG = logState[std::this_thread::get_id()].clrFG;
     SetFGColor(logState[std::this_thread::get_id()].clrInts);
     itoa(n,vmi,10);
-    WriteConsoleA(hConsole, vmi, strlen(vmi), &wrt, 0);
+    WriteOutput(vmi, strlen(vmi));
     if ( bAllowLogFile )
         fLog << "<font color=\"#" << logState[std::this_thread::get_id()].clrIntsHtml << "\">" << vmi << "</font>";
     SetFGColor(oldClrFG);
@@ -1814,7 +1848,7 @@ void CConsole::CConsoleImpl::ImmediateWriteUInt(unsigned int n)
     oldClrFG = logState[std::this_thread::get_id()].clrFG;
     SetFGColor(logState[std::this_thread::get_id()].clrInts);
     sprintf(vmi, "%u", n);
-    WriteConsoleA(hConsole, vmi, strlen(vmi), &wrt, 0);
+    WriteOutput(vmi, strlen(vmi));
     if ( bAllowLogFile )
         fLog << "<font color=\"#" << logState[std::this_thread::get_id()].clrIntsHtml << "\">" << vmi << "</font>";
     SetFGColor(oldClrFG);
@@ -1847,7 +1881,7 @@ void CConsole::CConsoleImpl::ImmediateWriteFloat(float f)
     vmi[newlen] = '\0';
 
     SetFGColor(logState[std::this_thread::get_id()].clrFloats);
-    WriteConsoleA(hConsole, vmi, newlen, &wrt, 0);
+    WriteOutput(vmi, newlen);
     if (bAllowLogFile)
     {
         fLog << "<font color=\"#" << logState[std::this_thread::get_id()].clrFloatsHtml << "\">" << vmi << "</font>";
@@ -1869,7 +1903,7 @@ void CConsole::CConsoleImpl::WriteText(const char* text)
 
     oldClrFG = logState[std::this_thread::get_id()].clrFG;
     logState[std::this_thread::get_id()].clrFG = logState[std::this_thread::get_id()].clrStrings;
-    WriteConsoleA(hConsole, text, strlen(text), &wrt, 0);
+    WriteOutput(text, strlen(text));
     if ( bAllowLogFile )
     {
         if ( strcmp("\n\r", text) == 0 )
@@ -1935,7 +1969,7 @@ void CConsole::CConsoleImpl::WriteFormattedTextEx(const char* fmt, va_list list)
             if ( *p != '%' )
             {
                 SetFGColor(oldClrFG);
-                WriteConsoleA(hConsole, p, sizeof(char), &wrt, 0);
+                WriteOutput(p, sizeof(char));
                 if ( bAllowLogFile )
                     fLog << *p;
             }
@@ -1964,7 +1998,7 @@ void CConsole::CConsoleImpl::WriteFormattedTextEx(const char* fmt, va_list list)
                     }
                 case 'b':
                     {
-                        l = va_arg(list, bool);
+                        l = va_arg(list, int) != 0;  // bool is promoted to int in a variadic call
                         ImmediateWriteBool(l);
                         continue;
                     }
@@ -1977,7 +2011,7 @@ void CConsole::CConsoleImpl::WriteFormattedTextEx(const char* fmt, va_list list)
                 default:
                     {
                         SetFGColor(oldClrFG);
-                        WriteConsoleA(hConsole, p, sizeof(char), &wrt, 0);
+                        WriteOutput(p, sizeof(char));
                         if ( bAllowLogFile )
                             fLog << *p;
                     }
@@ -2125,8 +2159,21 @@ void CConsole::SetErrorsAlwaysOn(bool state)
 } // SetErrorsAlwaysOn()
 
 
+void CConsole::SetLogToStdStreams(bool state)
+{
+    std::lock_guard<std::mutex> lock(mainMutex);
+    CConsoleImpl::bLogToStdStreams = state;
+}
+
+
+void CConsole::Initialize(const char* title, bool createLogFile, const std::string& sFilenameAux)
+{
+    Initialize(title, createLogFile, sFilenameAux, true);
+}
+
+
 /**
-    This creates actually the console window if not created yet.
+    Initialize logging. The console window and the HTML file are independent.
     An internal reference count is also increased by 1. Reference count explanation is described at Deinitialize().
     In case of multiple threads using CConsole, all threads should invoke Initialize() once at thread startup, and invoke
     Deinitialize() once at thread shutdown.
@@ -2137,8 +2184,9 @@ void CConsole::SetErrorsAlwaysOn(bool state)
     @param createLogFile If true, a HTML-based log file will be created and logs will be written into that in parallel with writing to the console window.
                          Ignored in subsequent calls, when CConsole is already initialized.
     @param sFilenameAux  Optional string to be included in the log file name.
+    @param createConsoleWindow Set to false to skip console allocation entirely.
 */
-void CConsole::Initialize(const char* title, bool createLogFile, const std::string& sFilenameAux)
+void CConsole::Initialize(const char* title, bool createLogFile, const std::string& sFilenameAux, bool createConsoleWindow)
 {
 #ifdef CCONSOLE_IS_ENABLED
     std::lock_guard<std::mutex> lock(mainMutex);
@@ -2151,6 +2199,7 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
         }
         catch (const std::bad_alloc&)
         {
+            fputs("CConsole::Initialize() could not allocate the logger.\n", stderr);
             return;
         }
     }
@@ -2175,10 +2224,7 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
         // we come here only once per process, even if Initialize() is invoked multiple consecutive times
         // (of course we might come here later again if sufficient number of calls to Deinitialize() completely shut console down)
 
-        if ( !AllocConsole() )
-        {
-            return;
-        }
+        consoleImpl->bInitializing = true;
 
         // hack to let logs of this initialize function pass thru 
         const std::string prevLoggerName = consoleImpl->logState[std::this_thread::get_id()].sLoggerName;
@@ -2187,17 +2233,30 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
         consoleImpl->bInited = true;
         consoleImpl->nErrorOutCount = 0;
         consoleImpl->nSuccessOutCount = 0;
-        SetConsoleTitleA( title );
-        if ( NULL != (consoleImpl->hConsole = GetStdHandle( STD_OUTPUT_HANDLE )) )
+        if (createConsoleWindow)
         {
-            COORD crd;
-            crd.X = 80;
-            crd.Y = 10000;
-            SetConsoleScreenBufferSize(consoleImpl->hConsole, crd);
+            consoleImpl->bOwnsConsole = AllocConsole() != 0;
+            if (!consoleImpl->bOwnsConsole)
+            {
+                fprintf(stderr, "CConsole::Initialize() AllocConsole failed (error %lu). Continuing without a new console.\n",
+                        GetLastError());
+            }
+            else
+            {
+                if (!SetConsoleTitleA(title))
+                    fprintf(stderr, "CConsole::Initialize() SetConsoleTitle failed (error %lu).\n", GetLastError());
+                const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+                DWORD mode;
+                if (GetConsoleMode(output, &mode))
+                {
+                    consoleImpl->hConsole = output;
+                    if (!SetConsoleScreenBufferSize(output, COORD{80, 10000}))
+                        fprintf(stderr, "CConsole::Initialize() SetConsoleScreenBufferSize failed (error %lu).\n", GetLastError());
+                }
+            }
         }
         consoleImpl->OLn("CConsole::%s() %s", __func__, CCONSOLE_VERSION);
 
-        consoleImpl->bAllowLogFile = createLogFile;
         if ( createLogFile )
         {
             const auto time = std::time(nullptr);
@@ -2206,9 +2265,10 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
             size_t nStrLen = strlen(fLogFilename);
             if (!sFilenameAux.empty())
             {
-                const int nSnPrintfRet = snprintf(fLogFilename + nStrLen, 300, "%s_", sFilenameAux.c_str());
+                const size_t remaining = sizeof(fLogFilename) - nStrLen;
+                const int nSnPrintfRet = snprintf(fLogFilename + nStrLen, remaining, "%s_", sFilenameAux.c_str());
                 nStrLen = strlen(fLogFilename);
-                if ((nSnPrintfRet <= 0) || (nSnPrintfRet == 300))
+                if ((nSnPrintfRet <= 0) || (static_cast<size_t>(nSnPrintfRet) >= remaining))
                 {
                     consoleImpl->EOLn("ERROR: snprintf() failed with sFilenameAux \"%s\", error code: %d", sFilenameAux.c_str(), nSnPrintfRet);
                 }
@@ -2239,7 +2299,14 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
             else
             {
                 // before opening new file, let's get rid of some older log files
-                consoleImpl->DeleteOldLogFiles(3);
+                try
+                {
+                    consoleImpl->DeleteOldLogFiles(3);
+                }
+                catch (const std::filesystem::filesystem_error& e)
+                {
+                    consoleImpl->EOLn("ERROR: Could not rotate log files: %s", e.what());
+                }
 
                 consoleImpl->fLog.open(fLogFilename);
                 if ( consoleImpl->fLog.fail() )
@@ -2249,6 +2316,7 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
                 }
                 else
                 {
+                    consoleImpl->bAllowLogFile = true;
                     consoleImpl->fLog << "<html>" << endl;
                     consoleImpl->fLog << "<head>" << endl;
                     consoleImpl->fLog << "<title>" << title << "</title>" << endl;
@@ -2260,6 +2328,8 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
         }
 
         consoleImpl->SOLn("CConsole::%s() > CConsole has been initialized with title: %s, refcount: %d!", __func__, title, consoleImpl->nRefCount);
+
+        consoleImpl->bInitializing = false;
 
         // now we get rid of our hack
         consoleImpl->logState[std::this_thread::get_id()].sLoggerName = prevLoggerName;
@@ -2281,7 +2351,7 @@ void CConsole::Initialize(const char* title, bool createLogFile, const std::stri
 
 /**
     If reference count is positive, it is decreased by 1.
-    If reference count reaches 0, console window gets deleted.
+    When the reference count reaches 0, logging stops and any console allocated by the library is released.
     With this simple reference counting, different parts/layers of a process can invoke Initialize() and Deinitialize()
     at their initializing and deinitializing functions, without the fear of 1 single Deinitialize() call might ruin
     the console functionality of other parts of the process.
@@ -2307,14 +2377,14 @@ void CConsole::Deinitialize()
 
 
 /**
-    Tells if console window is already initialized.
+    Tells if logging is already initialized.
     In case of multiple threads using CConsole, all threads should invoke Initialize() once at thread startup, and invoke
     Deinitialize() once at thread shutdown.
     Note that if one thread successfully initializes CConsole, this function will return true even if invoked by some other thread, even if
     that other thread not yet had initialized CConsole. Still all threads should invoke Initialize() if they want to use CConsole,
     regardless of the return value of this function.
 
-    @return True if console window is initialized, false otherwise.
+    @return True if logging is initialized, even without a console window.
 */
 bool CConsole::isInitialized() const
 {
